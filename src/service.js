@@ -1,5 +1,6 @@
 import { Store } from './storage/store.js';
 import { TrustRegistry } from './trust/registry.js';
+import { Withdrawals } from './trust/withdrawals.js';
 import { Inbox } from './receiving/inbox.js';
 import { Subscriptions } from './distribution/subscriptions.js';
 import { fields, instant, integer, identifier, requireCondition, clone } from './protocol/validation.js';
@@ -8,7 +9,8 @@ function responsibilities(state) {
   const registry = new TrustRegistry(state);
   const inbox = new Inbox(state, registry);
   const subscriptions = new Subscriptions(state, registry, inbox);
-  return { registry, inbox, subscriptions, state };
+  const trust = new Withdrawals(state, registry);
+  return { registry, inbox, subscriptions, trust, state };
 }
 
 export class TelemetryLedger {
@@ -19,7 +21,7 @@ export class TelemetryLedger {
 
   change(action, input, operation) {
     const now = instant(this.clock);
-    return this.store.transaction(action, input, now, (state) => operation(responsibilities(state), now));
+    return this.store.transaction(action, input, now, (state) => operation(responsibilities(state), now), this.clock);
   }
 
   query(operation) {
@@ -88,6 +90,40 @@ export class TelemetryLedger {
     return this.change('abandon', input, ({ subscriptions }, now) => subscriptions.abandon(input, now));
   }
 
+  withdrawTrust(input) {
+    return this.change('withdraw-trust', input, ({ trust }, now) => trust.withdraw(input, now));
+  }
+
+  acknowledgeRevision(input) {
+    return this.change('acknowledge-revision', input, ({ trust }, now) => trust.acknowledge(input, now));
+  }
+
+  withdrawal(id) {
+    return this.query(({ trust }) => trust.get(id));
+  }
+
+  withdrawals(query = {}) {
+    fields(query, [], ['device', 'after', 'limit']);
+    return this.query(({ trust }) => trust.list(query));
+  }
+
+  revision(id) {
+    return this.query(({ trust }) => trust.revision(id));
+  }
+
+  revisions(id) {
+    return this.query(({ trust }) => trust.revisionsFor(id));
+  }
+
+  revisionProgress(id) {
+    return this.query(({ trust }) => trust.progress(id));
+  }
+
+  // Trusted-input classification for a device and optional sequence window.
+  trustScope(device, from, to) {
+    return this.query(({ trust }) => trust.trust(device, from, to));
+  }
+
   sites() {
     return this.query(({ registry }) => registry.listSites());
   }
@@ -134,7 +170,7 @@ export class TelemetryLedger {
   }
 
   status() {
-    return this.query(({ inbox, registry, subscriptions, state }) => ({
+    return this.query(({ inbox, registry, subscriptions, trust, state }) => ({
       receiving: inbox.status(),
       sites: registry.listSites().map((site) => ({
         id: site.id,
@@ -147,7 +183,24 @@ export class TelemetryLedger {
         revision: subscription.revision,
         cursor: subscription.cursor,
         activeLease: subscription.activeLease,
+        revisions: subscriptions.revisionProgress(subscription.id),
       })),
+      trust: {
+        withdrawals: Object.values(state.withdrawals).sort((a, b) => a.sequence - b.sequence).map((withdrawal) => ({
+          id: withdrawal.id,
+          device: withdrawal.device,
+          from: withdrawal.from,
+          to: withdrawal.to,
+          affectedRecords: withdrawal.affected.length,
+          revisionIds: clone(withdrawal.revisionIds),
+        })),
+        withdrawnRecords: Object.values(state.streams)
+          .flatMap((stream) => Object.values(stream.records))
+          .filter((record) => record.trust.status === 'withdrawn').length,
+        revisions: Object.keys(state.revisions).length,
+        pendingRevisions: Object.values(state.revisions)
+          .filter((revision) => revision.status === 'pending').length,
+      },
       audit: {
         count: state.audit.length,
         head: state.audit.at(-1)?.hash ?? null,

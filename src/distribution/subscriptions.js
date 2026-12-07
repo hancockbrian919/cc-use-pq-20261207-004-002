@@ -3,6 +3,7 @@ import { digest } from '../protocol/canonical.js';
 import {
   fields, identifier, integer, text, uniqueIdentifiers, lookup, requireCondition, clone,
 } from '../protocol/validation.js';
+import { TrustScope } from '../trust/scope.js';
 
 const MAX_LEASE_MS = 60 * 60 * 1000;
 const MAX_RECORDS_PER_LEASE = 1000;
@@ -12,6 +13,7 @@ export class Subscriptions {
     this.state = state;
     this.registry = registry;
     this.inbox = inbox;
+    this.scope = new TrustScope(state);
   }
 
   validateSites(sites) {
@@ -175,8 +177,9 @@ export class Subscriptions {
     const payload = [];
     for (const item of lease.items) {
       const record = this.inbox.record(item.device, item.sequence);
-      requireCondition(record.digest === item.digest && record.status === 'released',
-        'INTEGRITY_FAILURE', 'lease item no longer matches released telemetry');
+      requireCondition(record.digest === item.digest && record.status === 'released'
+        && record.trust.status === 'trusted',
+      'INTEGRITY_FAILURE', 'lease item no longer matches trusted released telemetry');
       payload.push({
         ...item,
         evidence: record.evidence,
@@ -271,6 +274,23 @@ export class Subscriptions {
       activeLease: subscription.activeLease,
       sites: counts,
       total: Object.values(counts).reduce((sum, value) => sum + value, 0),
+      revisions: this.revisionProgress(subscription.id),
+    };
+  }
+
+  revisionProgress(id) {
+    const revisions = Object.values(this.state.revisions)
+      .filter((revision) => revision.subscription === id)
+      .sort((a, b) => a.sequence - b.sequence);
+    return {
+      pending: revisions.filter((revision) => revision.status === 'pending').length,
+      acknowledged: revisions.filter((revision) => revision.status === 'acknowledged').length,
+      revisions: revisions.map((revision) => ({
+        id: revision.id,
+        status: revision.status,
+        records: revision.items.length,
+        withdrawalIds: revision.withdrawalIds,
+      })),
     };
   }
 }

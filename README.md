@@ -59,6 +59,24 @@
 
 通过 progress 查询设备连续水位和已知缺段范围；record 按设备和序号读取原记录；attempts 可按 device、outcome、after、limit 查询接收决定；quarantine 按尝试记录标识读取隔离原件。
 
+### 历史信任撤回
+
+设备撤销只影响此后的接收，分区隔离会影响整个分区的接入与交付。两者都不能表达“某台设备的一段指定历史序号，其密钥使用授权依据已失去可信依据”。`withdraw-trust` 提供这种定点撤回办理，参数为 device、from、to（含端点）、basis（授权依据）与 reason（原因），可选 id。
+
+撤回只作用于指定设备的指定序号区间，不扩展到其他设备或区间外记录。每次办理保存区间内实际收到的每条记录的原接收事实：记录标识、序号、分区、状态、摘要、原策略依据与密钥标识、接收时刻、发布索引。原签名原件与接收证据仍保留在原记录上供审计，不会被删除或替换。欲核对的摘要见 `withdrawal.manifest`。
+
+撤回后记录标记为 `trust: { status: 'withdrawn', withdrawalIds, since }`。当前可信输入以 `trust-scope` 为准：它返回指定设备与序号窗口的 withdrawnRanges、trustedRanges，以及每条记录的 `validInput`。已撤回记录保留原状态但不能继续作为有效输入：不得出现在新领取的 payload 中，`backlog` 不计入它们。
+
+同一设备、序号区间与授权依据的重复办理是可解释的重复提交：返回原办理，`duplicate: true`，`newlyWithdrawn: 0`，`cancelledLeases: []`，不重复产生修订。不同授权依据的重叠办理会建立新办理，`overlaps` 列出重叠的既有办理，`affected` 中每条记录标注 `previouslyWithdrawn`，`newlyWithdrawn` 只计本次首次被撤回的记录；收紧区间已有的撤回不会重复通知订阅方。
+
+范围内原件再次传来时，内容相同的重试返回原记录（`outcome: 'duplicate'`，`validInput: false`）；同设备同序号的新签名来件即使正通过密钥与策略校验，也会以 `TRUST_WHELD_RAW` 拒绝并隔离原件。已接受过的状态不会因重传而恢复可信资格。
+
+未确认领取的处理：包含受影响数据的活动领取被取消（lease 的 reason 为 `TRUST_WITHDRAWN`），订阅游标不前进，未受影响的有效记录仍可重新领取。不含受影响数据的活动领取不受影响。
+
+已确认领取的处理：只有实际确认过受影响记录的订阅方会得到撤回修订（`revisions`）。未实际取得受影响数据的订阅方不会收到修订，也不会被要求撤销自己的历史结果。修订包含 withdrawalIds、受影响的记录条目（含原领取标识与摘要）、manifest 以及指向旧领取的原始确认信息（leaseId、确认时刻、游标）。修订可独立于正常领取确认，`acknowledge-revision` 参数为 id、revisionId、manifest，整份修订一次确认，重复确认返回原回执。修订未确认不会阻塞订阅：订阅仍可领取、确认其他未受影响的设备遥测，游标与回执历史不受修订积压影响。
+
+查询：`withdrawal <id>`、`withdrawals [device]` 读取办理与原证据；`revisions <subscription>`、`revision <id>` 读取修订；`revision-progress <subscription>` 给出每条修订状态与待确认/已确认计数；`trust-scope <device> [from [to]]` 给出当前可信范围与逐条 `validInput`；`status` 汇总撤回数、撤回记录数、修订数与待确认修订数。
+
 ### 订阅与领取
 
 订阅登记参数为 id、label、非空 sites 数组。初始游标为 0，可读取授权的已释放历史完整记录。收紧分区范围使用 id、expectedRevision、sites；扩展范围需要登记独立订阅以避免新增分区的历史数据被跳过。停用订阅使用 id、expectedRevision、reason。

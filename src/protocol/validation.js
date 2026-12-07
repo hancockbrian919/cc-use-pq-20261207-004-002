@@ -107,6 +107,17 @@ export function instant(clock) {
   return timestamp(clock(), 'clock');
 }
 
+// The audit chain must be non-decreasing in time. Concurrent CLI invocations cannot
+// share a forwarding clock, so an operation that commits at the same or a later
+// millisecond than the previous event is valid; only a backwards clock is rejected.
+export function monotonicInstant(clock, floor) {
+  const value = timestamp(clock(), 'clock');
+  if (floor !== undefined && value < floor) {
+    throw new LedgerError('INTEGRITY_FAILURE', 'transaction time precedes previous transaction');
+  }
+  return value;
+}
+
 export function lookup(map, id, entity) {
   requireCondition(Object.hasOwn(map, id), 'NOT_FOUND', entity + ' not found', { id });
   return map[id];

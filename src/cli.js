@@ -20,6 +20,14 @@ const operations = new Map([
   ['lease', ['json', 'lease']],
   ['ack', ['json', 'ack']],
   ['abandon', ['json', 'abandon']],
+  ['withdraw-trust', ['json', 'withdrawTrust']],
+  ['acknowledge-revision', ['json', 'acknowledgeRevision']],
+  ['withdrawal', ['id', 'withdrawal']],
+  ['withdrawals', ['optional-json', 'withdrawals']],
+  ['revision', ['id', 'revision']],
+  ['revisions', ['id', 'revisions']],
+  ['revision-progress', ['id', 'revisionProgress']],
+  ['trust-scope', ['window', 'trustScope']],
   ['attempts', ['optional-json', 'attempts']],
   ['audit', ['optional-json', 'audit']],
   ['devices', ['optional-id', 'devices']],
@@ -43,6 +51,7 @@ function help() {
     id: '<id>',
     'optional-id': '[id]',
     record: '<device> <sequence>',
+    window: '<device> [from [to]]',
     number: '<attempt-id>',
     none: '',
   };
@@ -99,6 +108,10 @@ async function argumentsFor(kind, args) {
     case 'record':
       requireCondition(args.length === 2, 'INVALID_INPUT', 'operation requires device and sequence');
       return [args[0], parseNumber(args[1])];
+    case 'window':
+      requireCondition(args.length >= 1 && args.length <= 3,
+        'INVALID_INPUT', 'operation requires device and optional from and to');
+      return [args[0], ...args.slice(1).map(parseNumber)];
     case 'number':
       requireCondition(args.length === 1, 'INVALID_INPUT', 'operation requires one numeric argument');
       return [parseNumber(args[0])];

@@ -5,7 +5,7 @@ import {
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { digest } from '../protocol/canonical.js';
-import { LedgerError, requireCondition } from '../protocol/validation.js';
+import { LedgerError, requireCondition, monotonicInstant } from '../protocol/validation.js';
 import { initialState, verifyState, auditEvent } from './state.js';
 
 function syncDirectory(path) {
@@ -135,12 +135,19 @@ export class Store {
     }
   }
 
-  transaction(action, input, now, operation) {
+  transaction(action, input, now, operation, clock) {
     const owner = this.lock();
     try {
       const state = this.read();
+      // The lock serializes writers. A fresh caller re-reads the committed head and
+      // may use its own later clock; a caller advancing the shared in-process clock
+      // backwards still fails closed here.
+      let stamp = now;
+      if (clock !== undefined) {
+        stamp = monotonicInstant(clock, state.audit.at(-1)?.time ?? 0);
+      }
       const result = operation(state);
-      auditEvent(state, { action, input, result, now });
+      auditEvent(state, { action, input, result, now: stamp });
       this.write(state);
       return result;
     } finally {

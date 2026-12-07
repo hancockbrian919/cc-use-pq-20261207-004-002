@@ -1,10 +1,17 @@
 import { summarize, validateEnvelope } from '../protocol/envelope.js';
 import { clone, identifier, integer, lookup, requireCondition } from '../protocol/validation.js';
+import { TrustScope } from '../trust/scope.js';
+import { releaseContiguous } from './release.js';
 
 export class Inbox {
   constructor(state, registry) {
     this.state = state;
     this.registry = registry;
+    this.scope = new TrustScope(state);
+  }
+
+  trustSnapshot(record) {
+    return clone(record.trust);
   }
 
   streamFor(device) {
@@ -55,16 +62,26 @@ export class Inbox {
     const stream = this.state.streams[summary.device];
     const previous = stream && stream.records[summary.sequence];
     if (previous && previous.digest === summary.digest) {
+      // A retried original keeps its stored identity and reports its *current* trust,
+      // which may have since been withdrawn. A duplicate never revives trust.
       return this.recordAttempt(summary, {
         outcome: 'duplicate',
         recordId: previous.id,
         status: previous.status,
+        validInput: previous.trust.status === 'trusted',
+        trust: this.trustSnapshot(previous),
+        withdrawalIds: clone(previous.trust.withdrawalIds),
       }, now);
     }
 
     const auth = this.registry.inspect(envelope, now);
     if (!auth.allowed) {
       return this.rejected(summary, auth.reason, now, auth.evidence, envelope);
+    }
+    // A signed original inside a withdrawn range never becomes trusted input again,
+    // even if the source was previously accepted or the key is still in its period.
+    if (!this.scope.isTrusted(summary.device, summary.sequence)) {
+      return this.rejected(summary, 'TRUST_WHELD_RAW', now, auth.evidence, envelope);
     }
     const current = this.streamFor(summary.device);
     if (previous) {
@@ -97,15 +114,17 @@ export class Inbox {
       status: 'pending',
       releasedAt: null,
       releaseIndex: null,
+      trust: { status: 'trusted', withdrawalIds: [], since: null },
     };
     current.records[record.sequence] = record;
     current.pending++;
-    const released = this.releaseContiguous(current, now);
+    const released = releaseContiguous(this.state, current, now);
     return this.recordAttempt(summary, {
       outcome: 'accepted',
       recordId: record.id,
       status: record.status,
       evidence: record.evidence,
+      validInput: record.trust.status === 'trusted',
       released,
     }, now);
   }
@@ -123,27 +142,6 @@ export class Inbox {
       }
     }
     return result;
-  }
-
-  releaseContiguous(stream, now) {
-    const released = [];
-    let next = stream.records[stream.through + 1];
-    while (next && next.status === 'pending') {
-      next.status = 'released';
-      next.releasedAt = now;
-      next.releaseIndex = this.state.nextRelease++;
-      stream.through = next.sequence;
-      stream.pending--;
-      stream.lastCapturedAt = next.capturedAt;
-      this.state.released.push({ device: stream.device, sequence: next.sequence });
-      released.push({
-        recordId: next.id,
-        sequence: next.sequence,
-        releaseIndex: next.releaseIndex,
-      });
-      next = stream.records[stream.through + 1];
-    }
-    return released;
   }
 
   progress(device) {
@@ -184,11 +182,13 @@ export class Inbox {
       const location = this.state.released[offset];
       const stream = this.state.streams[location.device];
       const record = stream.records[location.sequence];
-      if (siteSet.has(record.site)) {
+      // Withdrawn originals stay in the release order for audit, but they are no
+      // longer delivered as trusted input.
+      if (siteSet.has(record.site) && record.trust.status === 'trusted') {
         result.push(clone(record));
-      }
-      if (result.length === maximum) {
-        break;
+        if (result.length === maximum) {
+          break;
+        }
       }
     }
     return result;
